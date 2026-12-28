@@ -19,6 +19,42 @@ class ModemClientTest {
     private var corrupt = false
     private var page = ""
 
+    private val policy = linkedMapOf("AP1" to "Disabled", "AP2" to "Disabled", "AP5" to "Disabled")
+    private val acl = mutableListOf<LinkedHashMap<String, String>>()
+    private var kicks = 0
+    private fun kicked() = acl.any { it["MACAddress"] == mac && policy[it["Interface"]] == "Ban" }.also { if (it) kicks++ }
+    private fun tokenScript() = "<script>_sessionTmpToken = \"" + token.map { "\\x%02x".format(it.code) }.joinToString("") + "\";</script>"
+    private fun list(obj: String, rows: List<Map<String, String>>) = "<$obj>" + rows.joinToString("") { m ->
+        "<Instance>" + m.entries.joinToString("") { "<ParaName>${it.key}</ParaName><ParaValue>${it.value}</ParaValue>" } + "</Instance>" } + "</$obj>"
+
+    private fun aclPost(q: String, body: String, head: List<String>): String {
+        val f = LinkedHashMap<String, String>()
+        body.split("&").forEach { f[it.substringBefore("=")] = URLDecoder.decode(it.substringAfter("="), "UTF-8") }
+        assertEquals(token, f["_sessionTOKEN"]); assertTrue(head.any { it.startsWith("Check:") })
+        if ("policy" in q) repeat(f["_InstNum"]!!.toInt()) { policy[f["_InstID_$it"]!!] = f["ACLPolicy_$it"]!! }
+        else if (f["IF_ACTION"] == "Delete") acl.removeAll { it["_InstID"] == f["_InstID"] }
+        else acl += LinkedHashMap(f).apply { put("_InstID", "ACL${acl.size + 1}"); remove("_sessionTOKEN"); remove("IF_ACTION") }
+        // Gerçek modemdeki gibi satırlar silince yeniden numaralanır.
+        acl.forEachIndexed { i, m -> m["_InstID"] = "ACL${i + 1}" }
+        return "<r><IF_ERRORSTR>SUCC</IF_ERRORSTR><IF_ERRORPARAM>SUCC</IF_ERRORPARAM></r>"
+    }
+
+    @Test fun dusurVeTemizle() {
+        acl += linkedMapOf("_InstID" to "ACL1", "Name" to "Elle", "MACAddress" to "cc:cc:cc:cc:cc:cc", "Interface" to "AP1")
+        client.login("Epuser", "p&ş+")
+        assertTrue(client.kick(mac) { })
+        assertTrue(kicks > 0)
+        assertEquals("elle eklenen satır kalır, bizimki gider", listOf("Elle"), acl.map { it["Name"] })
+        assertEquals(mapOf("AP1" to "Ban", "AP2" to "Disabled", "AP5" to "Ban"), policy)
+    }
+
+    @Test fun beyazListeyeDokunulmaz() {
+        policy["AP5"] = "Allow"
+        client.login("Epuser", "p&ş+")
+        assertThrows(ModemException::class.java) { client.kick(mac) { } }
+        assertTrue(acl.isEmpty()); assertEquals("Disabled", policy["AP1"])
+    }
+
     private fun rulePost(body: String, head: List<String>): String {
         val check = head.first { it.startsWith("Check:") }.substringAfter(":").trim()
         val plain = Cipher.getInstance("RSA/ECB/PKCS1Padding").run { init(Cipher.DECRYPT_MODE, keys.private); String(doFinal(Base64.getDecoder().decode(check))) }
@@ -49,9 +85,14 @@ class ModemClientTest {
         val sid = head.any { it.startsWith("Cookie:") && "SID=abc" in it }
         val length = head.firstOrNull { it.startsWith("Content-Length:", true) }?.substringAfter(":")?.trim()?.toInt() ?: 0
         val body = CharArray(length).also { var n = 0; while (n < length) n += input.read(it, n, length - n) }.concatToString()
-            if ("menuView" in q) page = if ("homePage" in q) "home" else "kural" else if (q == "/") page = "home"
+            if ("menuView" in q) page = q.substringAfter("_tag=").substringBefore("&").let { if (it == "homePage") "home" else it } else if (q == "/") page = "home"
             val out = when {
                 first.startsWith("POST") && "parentctrl" in q -> rulePost(body, head)
+                first.startsWith("POST") && "macfilter" in q -> aclPost(q, body, head)
+                "menuView" in q && "wlan" in q -> tokenScript()
+                "wlansssidconf" in q -> if (page == "wlanBasic") list("OBJ_WLANAP_ID", policy.keys.map { mapOf("_InstID" to it, "Enable" to if (it in listOf("AP1", "AP5")) "1" else "0") }) else ""
+                "aclpolicy" in q -> list("OBJ_WLANSETTING_ID", listOf(mapOf("_InstID" to "RD1", "RadioStatus" to "1"))) + list("OBJ_WLANAP_ID", policy.map { mapOf("_InstID" to it.key, "ACLPolicy" to it.value) })
+                "macfilterrule" in q -> list("OBJ_ACLCFG_ID", acl)
                 "menuView" in q && "parentCtrl" in q -> FORM + "<script>_sessionTmpToken = \"" + token.map { "\\x%02x".format(it.code) }.joinToString("") + "\";</script>"
                 "parentctrl" in q -> "<r><OBJ_PARENT_CONTROL_ID>" + saved.joinToString("") { m ->
                     "<Instance>" + m.entries.joinToString("") { "<ParaName>${it.key}</ParaName><ParaValue>${it.value}</ParaValue>" } + "</Instance>" } + "</OBJ_PARENT_CONTROL_ID></r>"
@@ -65,6 +106,7 @@ class ModemClientTest {
                 }
                 "login_entry" in q -> """{"lockingTime":0,"sess_token":"99"}"""
                 "login_token" in q -> "<ajax_response_xml_root>7391</ajax_response_xml_root>"
+                "wlan_homepage" in q && page == "home" && kicked() -> "<OBJ_ACCESSDEV_ID></OBJ_ACCESSDEV_ID>"
                 "wlan_homepage" in q && logged && sid && page == "home" -> "<r><OBJ_ACCESSDEV_ID><Instance><ParaName>HostName</ParaName><ParaValue>A&amp;B</ParaValue>" +
                     "<ParaName>MACAddress</ParaName><ParaValue>D6:26:00:00:00:01</ParaValue><ParaName>IPAddress</ParaName><ParaValue>192.168.1.6</ParaValue></Instance></OBJ_ACCESSDEV_ID></r>"
                 else -> "<html><script>var pubKey = \"-----BEGIN PUBLIC KEY-----\\n" +

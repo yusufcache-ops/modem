@@ -1,2 +1,1 @@
-- Kesmenin açık bağlantılara etkisi ekranda açıklanıyor
-- Cihazı anında düşürmek için modemin Wi-Fi erişim bölümü okunuyor (rapora eklenir)
+- İnternet kesilince cihaz Wi-Fi'den kısa süre düşürülür, açık video ve uygulamalar da kesilir

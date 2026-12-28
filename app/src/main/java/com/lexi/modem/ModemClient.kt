@@ -148,17 +148,72 @@ class ModemClient(private val base: String) {
         if (rules().any { it.id == id }) post(linkedMapOf("IF_ACTION" to "Apply", "Enable" to "0", "_InstID" to id))
     }
 
-    private fun view(): String = call("/?_type=menuView&_tag=parentCtrl&Menu3Location=0")
+    /**
+     * Açık bağlantılar da bitsin diye cihazı Wi-Fi'den kısa süreliğine düşürür: kara listeye ekler, listeden kaybolunca çıkarır.
+     * Kara liste boşken kimseyi engellemez; o yüzden kip açık bırakılır, her seferinde Wi-Fi ayarı değiştirilmez.
+     * @return cihazın gerçekten düştüğü görüldüyse true
+     */
+    fun kick(mac: String, pause: (Long) -> Unit = Thread::sleep): Boolean {
+        val m = mac.lowercase()
+        require(MAC.matches(m)) { "geçersiz MAC" }
+        page("wlanBasic")
+        val on = instances(call(data("wlan_wlansssidconf_lua.lua"))).filter { it["Enable"] == "1" }.mapNotNull { it["_InstID"] }
+        if (on.isEmpty()) throw ModemException("açık Wi-Fi ağı bulunamadı")
+        page("wlanAdvanced")
+        val policies = instances(call(data(POLICY)).substringAfter("OBJ_WLANAP_ID")).associate { it["_InstID"].orEmpty() to it["ACLPolicy"].orEmpty() }
+        // Beyaz liste kullanılıyorsa ya da kip okunamıyorsa dokunma: yanlış ayar herkesi ağdan atabilir.
+        if (on.any { policies[it] != "Disabled" && policies[it] != "Ban" }) throw ModemException("Wi-Fi erişim listesi başka bir kipte")
+        try {
+            on.forEach { ap ->
+                post(linkedMapOf("IF_ACTION" to "Apply", "_InstNum" to "0", "_InstID" to "-1", "MACAddress" to m, "Name" to ruleName(m), "Interface" to ap), "wlanAdvanced", ACL)
+            }
+            if (on.any { policies[it] == "Disabled" }) {
+                val form = linkedMapOf("IF_ACTION" to "Apply", "_InstNum" to policies.size.toString())
+                policies.entries.forEachIndexed { i, (id, now) ->
+                    form["_InstID_$i"] = id
+                    form["ACLPolicy_$i"] = if (id in on) "Ban" else now
+                }
+                post(form, "wlanAdvanced", POLICY)
+            }
+            repeat(6) {
+                pause(2000)
+                if (runCatching { devices().none { it.mac == m } }.getOrDefault(false)) return true
+            }
+            return false
+        } finally {
+            // Bu sırada telefonun Wi-Fi'si de kısa süre kopabilir; listeden çıkarmayı birkaç kez dene.
+            for (i in 1..6) if (runCatching { clearKicks() }.isSuccess) break else pause(3000)
+        }
+    }
 
-    private fun post(fields: Map<String, String>) {
-        val token = sessionToken(view()).ifEmpty { sessionToken(call("/")) }
+    /** Yarıda kalmış bir düşürme varsa temizler; yalnızca bu uygulamanın eklediği satırları siler. */
+    fun clearKicks() {
+        fun mine() = page("wlanAdvanced").let { call(data(ACL)) }.let { xml ->
+            if ("OBJ_ACLCFG_ID" !in xml) throw ModemException("erişim listesi okunamadı (oturum kapanmış olabilir)")
+            instances(xml).filter { v -> v["Name"] == ruleName(v["MACAddress"].orEmpty().lowercase()) }.mapNotNull { it["_InstID"] }
+        }
+        // Silince satır numaraları kayabilir; her seferinde yeniden oku.
+        repeat(20) {
+            val id = mine().firstOrNull() ?: return
+            post(linkedMapOf("IF_ACTION" to "Delete", "_InstID" to id), "wlanAdvanced", ACL)
+        }
+        if (mine().isNotEmpty()) throw ModemException("erişim listesi temizlenemedi")
+    }
+
+    private fun page(id: String): String = call("/?_type=menuView&_tag=$id&Menu3Location=0")
+    private fun data(tag: String) = "/?_type=menuData&_tag=$tag"
+
+    private fun view(): String = page("parentCtrl")
+
+    private fun post(fields: Map<String, String>, page: String = "parentCtrl", tag: String = "firewall_parentctrl_lua.lua") {
+        val token = sessionToken(page(page)).ifEmpty { sessionToken(call("/")) }
         if (token.isEmpty()) throw ModemException("oturum anahtarı bulunamadı")
         val body = (fields + ("_sessionTOKEN" to token)).entries.joinToString("&") {
             it.key + "=" + URLEncoder.encode(it.value, "UTF-8").replace("+", "%20")
         }
-        log.append("GÖNDERİLEN ").append(fields.entries.joinToString("&") { (k, v) -> "$k=" + if (k == "Name" || MAC.containsMatchIn(v)) "***" else v })
+        log.append("GÖNDERİLEN ").append(tag).append(' ').append(fields.entries.joinToString("&") { (k, v) -> "$k=" + if (k == "Name" || MAC.containsMatchIn(v)) "***" else v })
             .append(if (publicKey.isEmpty()) " (imzasız)" else " (imzalı)").append('\n')
-        val reply = call(PARENT, body, if (publicKey.isEmpty()) null else rsa(sha256(body)))
+        val reply = call(data(tag), body, if (publicKey.isEmpty()) null else rsa(sha256(body)))
         val result = Regex("<IF_ERRORSTR>(.*?)</IF_ERRORSTR>").find(reply)?.groupValues?.get(1)?.let(::decode).orEmpty()
         val param = Regex("<IF_ERRORPARAM>(.*?)</IF_ERRORPARAM>").find(reply)?.groupValues?.get(1).orEmpty()
         log.append("YANIT ").append(result).append(' ').append(param).append(" (").append(reply.length).append(")\n")
@@ -175,16 +230,10 @@ class ModemClient(private val base: String) {
 
     /** Bir önceki raporda yarım kalan sayfa parçaları. Yalnızca okur. */
     fun details(): String = try {
-        val page = view()
-        val wlan = call("/?_type=menuView&_tag=wlanBasic&Menu3Location=0")
-        val access = call("/?_type=menuView&_tag=wlanAdvanced&Menu3Location=0")
-        val data = Regex("_type=menuData&(?:amp;)?_tag=(\\w+\\.lua)").findAll(access).map { it.groupValues[1] }.distinct().take(4)
-            .joinToString("\n") { "VERİ $it " + shape(call("/?_type=menuData&_tag=$it")) }
-        "\n=== WI-FI ERİŞİM\n" + tags(access) + "\n" + data + "\n" + redact(access.substringAfter("id=\"childPage\"")
-            .lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")).take(30_000) +
-            "\n=== KURAL FORMU\n" + tags(page) +
-            "\n=== WI-FI FORMU\n" + tags(wlan).take(14_000) +
-            "\n=== GÖNDERME KODU\n" + redact(around(home, Regex("InitialPostData\\s*=|IntegCheck|TimeCtl\\s*[=(]"), 1_800)).take(16_000)
+        val wlan = page("wlanBasic")
+        "\n=== WI-FI FORMU\n" + tags(wlan).take(14_000) +
+            "\n=== WI-FI KODU\n" + redact(around(wlan, Regex("_PSKCONIG|EncryptionType|hiddenValueChangeByCustom"), 450)).take(20_000) +
+            "\n=== ŞİFRELEME KODU\n" + redact(around(home, Regex("needEncode|encodeKey"), 500)).take(6_000)
     } catch (e: IOException) {
         "\nAyrıntı okunamadı: ${e.message}"
     }
@@ -193,6 +242,8 @@ class ModemClient(private val base: String) {
         runCatching { JSONObject(text) }.getOrElse { throw ModemException("$what beklenen biçimde değil") }
 
     companion object {
+        private const val POLICY = "wlan_macfilteraclpolicy_lua.lua"
+        private const val ACL = "wlan_macfilterrule_lua.lua"
         private const val PARENT = "/?_type=menuData&_tag=firewall_parentctrl_lua.lua"
         private val MAC = Regex("\\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\\b")
 
@@ -290,7 +341,7 @@ class ModemClient(private val base: String) {
         private fun tags(html: String): String = TAG.findAll(html).map { t ->
             val a = attrs(t.groupValues[2])
             val options = Regex("<option\\b([^>]*)>").findAll(t.groupValues[3]).joinToString("|") { attrs(it.groupValues[1])["value"].orEmpty() }
-            listOf(t.groupValues[1], a["type"], a["id"], a["name"], a["class"], a["value"], options.take(120)).joinToString(",") { it.orEmpty() }
+            listOf(t.groupValues[1] + if (a["encode"] == "1") "(şifreli)" else "", a["type"], a["id"], a["name"], a["class"], a["value"], options.take(120)).joinToString(",") { it.orEmpty() }
         }.joinToString("\n")
 
         private fun decode(s: String) = Regex("&#(\\d+);").replace(s) { it.groupValues[1].toInt().toChar().toString() }

@@ -88,7 +88,7 @@ class AppState(private val ctx: Context?) {
         busy = true
         scope.launch {
             val c = ModemClient("http://$h")
-            val r = runCatching { withContext(io) { c.login(user, secret); read(c).also { details = c.details() } } }
+            val r = runCatching { withContext(io) { c.login(user, secret); runCatching { c.clearKicks() }; read(c).also { details = c.details() } } }
             busy = false
             r.onSuccess {
                 saved = Login(h, user, secret).also { l -> vault?.save(l) }
@@ -114,14 +114,22 @@ class AppState(private val ctx: Context?) {
 
     fun setInternet(row: Row, on: Boolean) {
         val name = label(row.device)
-        work(if (on) "Açma" else "Kesme", row.device.mac, done = {
+        work(if (on) "Açma" else "Kesme", row.device.mac, after = if (on) null else ({ dropFromWifi(row.device.mac, name) }), done = {
             val t = if (on) "$name interneti açıldı" else "$name interneti kesildi"
             log(t, if (on) Tone.OK else Tone.WARN)
-            notice = Notice(if (on) "İnternet açıldı" else "İnternet kesildi", if (on) name else "$name: açık olan videolar bir süre sürebilir", if (on) Tone.OK else Tone.WARN)
+            notice = Notice(if (on) "İnternet açıldı" else "İnternet kesildi", if (on) name else "$name Wi-Fi'den düşürülüyor, açık olanlar da bitecek", if (on) Tone.OK else Tone.WARN)
         }) { if (on) it.unblock(row.device.mac) else it.block(row.device.mac) }
     }
 
-    private fun work(what: String, mac: String?, done: () -> Unit = {}, job: (ModemClient) -> Unit) {
+    /** Kesme zaten yapıldı; bu adım olmazsa yalnızca açık bağlantılar bir süre daha yaşar. */
+    private suspend fun dropFromWifi(mac: String, name: String) {
+        val r = runCatching { withContext(io) { withSession { it.kick(mac) } } }
+        runCatching { withContext(io) { withSession { read(it) } } }.onSuccess { rows = it }
+        notice = if (r.getOrNull() == true) Notice("İnternet tamamen kesildi", name, Tone.WARN)
+        else Notice("Kesildi, ama açık olanlar sürebilir", "$name Wi-Fi'den düşürülemedi" + (r.exceptionOrNull()?.let { ": " + text(it) } ?: ""), Tone.ERROR)
+    }
+
+    private fun work(what: String, mac: String?, done: () -> Unit = {}, after: (suspend () -> Unit)? = null, job: (ModemClient) -> Unit) {
         if (busy || client == null) return
         busy = true; busyMac = mac
         scope.launch {
@@ -129,13 +137,14 @@ class AppState(private val ctx: Context?) {
             // Liste tazelenemezse yapılan iş başarısız sayılmaz.
             val fresh = runCatching { withContext(io) { withSession { read(it) } } }
             fresh.onSuccess { rows = it }
-            busy = false; busyMac = null
             val error = r.exceptionOrNull() ?: fresh.exceptionOrNull().takeIf { mac == null }
             if (error == null) done()
             else {
                 log("$what olmadı", Tone.ERROR)
                 notice = Notice("$what olmadı", text(error), Tone.ERROR)
             }
+            if (error == null) after?.invoke()
+            busy = false; busyMac = null
             client?.let { keepReport(it, what, error) }
         }
     }

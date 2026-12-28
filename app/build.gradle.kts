@@ -1,6 +1,6 @@
 plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
 
-// Her yayında MODEM_BUILD ile bir artırılır.
+// GitHub Actions her derlemede numarayı artırır; yerelde 0.
 val build = (System.getenv("MODEM_BUILD") ?: "0").toInt()
 val keystore: String? = System.getenv("MODEM_KEYSTORE_PATH")
 
@@ -15,7 +15,7 @@ android {
         versionName = "0.2.$build"
         buildConfigField("String", "UPDATE_REPO", "\"yusufcache-ops/modem\"")
     }
-    // Güncellemenin üzerine kurulabilmesi için her sürüm aynı anahtarla imzalanmalı (anahtar depoda tutulmaz).
+    // Güncellemenin üzerine kurulabilmesi için her sürüm aynı anahtarla imzalanmalı (anahtar GitHub secret'ında).
     signingConfigs {
         if (keystore != null) create("modem") {
             storeFile = file(keystore)

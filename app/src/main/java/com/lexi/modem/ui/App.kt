@@ -121,8 +121,8 @@ private fun Page(s: AppState, screen: Screen, action: (@Composable () -> Unit)? 
 @Composable
 private fun Login(s: AppState) {
     var host by remember { mutableStateOf(s.host) }
-    var user by remember { mutableStateOf("") }
-    var pass by remember { mutableStateOf("") }
+    var user by remember { mutableStateOf(s.saved?.user.orEmpty()) }
+    var pass by remember { mutableStateOf(s.saved?.password.orEmpty()) }
     val focus = LocalFocusManager.current
     val go = { focus.clearFocus(); s.login(host, user, pass) }
     Column(
@@ -141,7 +141,7 @@ private fun Login(s: AppState) {
             Modifier.enter(3).padding(top = 6.dp).fillMaxWidth().height(52.dp).graphicsLayer { alpha = if (s.busy) .6f else 1f }
                 .press(!s.busy, onClick = go).clip(CircleShape).background(Mint), Alignment.Center,
         ) { Label(if (s.busy) "Bağlanıyor…" else "Bağlan", 15.sp, color = OnMint, weight = 600) }
-        Label("Şifre kaydedilmez, yalnızca modeme gönderilir", 12.5.sp, Modifier.enter(4), ink(.62f))
+        Label("Şifre bu telefonda şifreli saklanır, çıkışta silinir", 12.5.sp, Modifier.enter(4), ink(.62f))
         if (s.update is UpdateState.Available || s.update is UpdateState.Downloading || s.update is UpdateState.Installing)
             Label(updateText(s.update), 14.sp, Modifier.press { s.tapUpdate() }.padding(12.dp), Mint, 600)
         else if (s.report.isNotEmpty() && s.loginError != null)

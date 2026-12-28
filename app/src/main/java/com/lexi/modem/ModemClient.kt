@@ -16,7 +16,10 @@ data class Device(val name: String, val mac: String, val ip: String)
 /** Modemdeki ebeveyn kontrolü kuralı. */
 data class Rule(val id: String, val name: String, val mac: String, val enabled: Boolean)
 
-class ModemException(message: String) : Exception(message)
+open class ModemException(message: String) : Exception(message)
+
+/** Modem kullanıcı adını ya da şifreyi kabul etmedi. */
+class LoginRejected(message: String) : ModemException(message)
 
 /** ZTE F1611A ile web sayfası açmadan konuşur. Ağ işlemi yapar, arayüz iş parçacığından çağrılmaz. */
 class ModemClient(private val base: String) {
@@ -73,7 +76,7 @@ class ModemClient(private val base: String) {
         ).entries.joinToString("&") { it.key + "=" + URLEncoder.encode(it.value, "UTF-8") }
         val r = json(call("/?_type=loginData&_tag=login_entry", form), "giriş yanıtı")
         val error = r.optString("loginErrMsg").ifBlank { r.optString("promptMsg") }
-        if (error.isNotBlank()) throw ModemException(error)
+        if (error.isNotBlank()) throw LoginRejected(error)
         home = call("/")
         publicKey = Regex("-----BEGIN PUBLIC KEY-----(.*?)-----END PUBLIC KEY-----", RegexOption.DOT_MATCHES_ALL)
             .find(home)?.groupValues?.get(1)?.replace("\\n", "")?.filterNot { it.isWhitespace() || it == '\\' }.orEmpty()

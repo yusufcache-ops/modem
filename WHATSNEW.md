@@ -3,3 +3,4 @@
 - Cihazlarda internet aç/kapat anahtarı
 - Yeni uygulama ikonu
 - Modem oturumu kapanırsa kendiliğinden yeniden bağlanma
+- Uygulama açılınca otomatik bağlanma (şifre telefonda şifreli saklanır, çıkışta silinir)

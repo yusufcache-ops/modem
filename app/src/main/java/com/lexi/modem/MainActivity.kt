@@ -17,6 +17,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
         state = AppState(applicationContext)
         setContent { App(state) }
+        state.autoLogin()
         Updater.check()
     }
 

@@ -34,7 +34,7 @@ data class Row(val device: Device, val cut: Boolean, val online: Boolean, val ow
 data class Event(val time: String, val text: String, val tone: Tone)
 data class Notice(val title: String, val detail: String, val tone: Tone)
 
-/** Uygulamanın tek durumu. Modem işleri sırayla, arka planda yapılır. Şifre yalnızca uygulama açıkken bellekte durur. */
+/** Uygulamanın tek durumu. Modem işleri sırayla, arka planda yapılır. Şifre [Vault] içinde şifreli saklanır, çıkışta silinir. */
 class AppState(private val ctx: Context?) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -44,7 +44,10 @@ class AppState(private val ctx: Context?) {
     private var user = ""
     private var secret = ""
 
-    var host by mutableStateOf("192.168.1.1")
+    private val vault = ctx?.let(::Vault)
+    var saved: Login? = vault?.load()
+        private set
+    var host by mutableStateOf(saved?.host ?: "192.168.1.1")
     var loggedIn by mutableStateOf(false)
     var screen by mutableStateOf(Screen.PANO)
     var menuOpen by mutableStateOf(false)
@@ -68,6 +71,9 @@ class AppState(private val ctx: Context?) {
         scope.cancel()
     }
 
+    /** Kayıtlı bilgilerle bir kez dener; modem reddederse kayıt silinir, yinelenmez. */
+    fun autoLogin() { saved?.let { login(it.host, it.user, it.password) } }
+
     fun login(address: String, name: String, password: String) {
         val h = address.trim().removePrefix("http://").trimEnd('/')
         loginError = when {
@@ -85,17 +91,24 @@ class AppState(private val ctx: Context?) {
             val r = runCatching { withContext(io) { c.login(user, secret); read(c).also { details = c.details() } } }
             busy = false
             r.onSuccess {
+                saved = Login(h, user, secret).also { l -> vault?.save(l) }
                 client = c; rows = it; loggedIn = true; screen = Screen.PANO
                 log("Modeme bağlanıldı", Tone.OK)
-            }.onFailure { loginError = text(it) + ". Üst üste deneme." }
+            }.onFailure {
+                loginError = text(it)
+                if (it is LoginRejected) { forget(); loginError += ". Üst üste deneme, modem kilitlenebilir." }
+            }
             keepReport(c, "Giriş", r.exceptionOrNull(), details)
         }
     }
 
     fun logout() {
+        forget()
         client = null; secret = ""; loggedIn = false; menuOpen = false
         rows = emptyList(); events.clear(); latency.clear()
     }
+
+    private fun forget() { saved = null; vault?.clear() }
 
     fun refresh() = work("Yenileme", null) { }
 

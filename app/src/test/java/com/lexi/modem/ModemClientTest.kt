@@ -111,7 +111,7 @@ class ModemClientTest {
     }
 
     @Test fun yanlisSifreTekDenenir() {
-        val e = assertThrows(ModemException::class.java) { client.login("Epuser", "yanlis") }
+        val e = assertThrows(LoginRejected::class.java) { client.login("Epuser", "yanlis") }
         assertEquals("Hatalı şifre", e.message)
         assertEquals(1, posts)
         assertThrows(ModemException::class.java) { client.devices() }

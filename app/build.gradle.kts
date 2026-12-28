@@ -36,12 +36,13 @@ android {
 }
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 dependencies {
+    testDebugImplementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation(platform("androidx.compose:compose-bom:2025.10.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.activity:activity-compose:1.11.0")
-    testImplementation("org.robolectric:robolectric:4.16")
-    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testDebugImplementation("org.robolectric:robolectric:4.16")
+    testDebugImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

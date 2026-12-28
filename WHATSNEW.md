@@ -1,1 +1,1 @@
-- İnternet kesilince cihaz Wi-Fi'den kısa süre düşürülür, açık video ve uygulamalar da kesilir
+- Wi-Fi kopup geri gelince uygulama yeni bağlantıya kendiliğinden geçiyor ("Kesme olmadı: Socket failed" hatası)

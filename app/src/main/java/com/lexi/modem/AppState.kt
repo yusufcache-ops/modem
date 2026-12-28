@@ -5,7 +5,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -40,7 +43,8 @@ class AppState(private val ctx: Context?) {
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     private val io = Dispatchers.IO.limitedParallelism(1)
     private var client: ModemClient? = null
-    private var ownIp = ""
+    private val net = ctx?.getSystemService(ConnectivityManager::class.java)
+    @Volatile private var ownIp = ""
     private var user = ""
     private var secret = ""
     private var details = ""
@@ -65,10 +69,23 @@ class AppState(private val ctx: Context?) {
 
     private val onUpdate: (UpdateState) -> Unit = { update = it }
 
-    init { Updater.listeners.add(onUpdate) }
+    /**
+     * Mobil veri açıkken bile istekler Wi-Fi'den gitsin. Wi-Fi kopup geri gelince Android yeni bir ağ açar ve eskisi ölür;
+     * bu yüzden her yeni bağlantıda yeniden bağlanılır.
+     */
+    private val wifiWatch = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { net?.bindProcessToNetwork(network) }
+        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) { ownIp = ip4(link) }
+    }
+
+    init {
+        Updater.listeners.add(onUpdate)
+        net?.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build(), wifiWatch)
+    }
 
     fun close() {
         Updater.listeners.remove(onUpdate)
+        net?.unregisterNetworkCallback(wifiWatch)
         scope.cancel()
     }
 
@@ -131,6 +148,7 @@ class AppState(private val ctx: Context?) {
 
     private fun work(what: String, mac: String?, done: () -> Unit = {}, after: (suspend () -> Unit)? = null, job: (ModemClient) -> Unit) {
         if (busy || client == null) return
+        if (!bindWifi()) { notice = Notice("$what olmadı", "Wi-Fi bağlı görünmüyor", Tone.ERROR); return }
         busy = true; busyMac = mac
         scope.launch {
             val r = runCatching { withContext(io) { withSession(job) } }
@@ -206,9 +224,11 @@ class AppState(private val ctx: Context?) {
         while (events.size > 20) events.removeAt(events.lastIndex)
     }
 
-    /** Mobil veri ya da başka ağ açıkken bile istekler Wi-Fi'den gitsin. */
+    private fun ip4(link: LinkProperties?) =
+        link?.linkAddresses?.map { it.address }?.firstOrNull { it is Inet4Address }?.hostAddress.orEmpty()
+
     private fun bindWifi(): Boolean {
-        val cm = ctx?.getSystemService(ConnectivityManager::class.java) ?: return false
+        val cm = net ?: return false
         @Suppress("DEPRECATION")
         val wifi = cm.allNetworks.firstOrNull {
             cm.getNetworkCapabilities(it)?.let { c ->
@@ -216,7 +236,7 @@ class AppState(private val ctx: Context?) {
             } == true
         } ?: return false
         cm.bindProcessToNetwork(wifi)
-        ownIp = cm.getLinkProperties(wifi)?.linkAddresses?.map { it.address }?.firstOrNull { it is Inet4Address }?.hostAddress.orEmpty()
+        ownIp = ip4(cm.getLinkProperties(wifi))
         return true
     }
 
@@ -224,7 +244,7 @@ class AppState(private val ctx: Context?) {
         fun label(d: Device) = d.name.ifEmpty { "Adsız cihaz" }
 
         fun text(e: Throwable): String = when (e) {
-            is java.net.SocketTimeoutException, is java.net.ConnectException, is java.net.NoRouteToHostException -> "modeme ulaşılamadı"
+            is java.net.SocketTimeoutException, is java.net.SocketException -> "modeme ulaşılamadı"
             else -> e.message ?: e.javaClass.simpleName
         }.replaceFirstChar { it.uppercase() }
 

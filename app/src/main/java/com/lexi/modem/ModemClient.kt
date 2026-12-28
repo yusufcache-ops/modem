@@ -173,16 +173,17 @@ class ModemClient(private val base: String) {
                     form["_InstID_$i"] = id
                     form["ACLPolicy_$i"] = if (id in on) "Ban" else now
                 }
-                post(form, "wlanAdvanced", POLICY)
+                // Kip değişince Wi-Fi yeniden başlayabilir ve yanıt gelmeyebilir; sonuç aşağıda listeden anlaşılır.
+                try { post(form, "wlanAdvanced", POLICY) } catch (e: IOException) { log.append("Kip yanıtı gelmedi: ").append(e.message).append('\n') }
             }
-            repeat(6) {
+            repeat(10) {
                 pause(2000)
                 if (runCatching { devices().none { it.mac == m } }.getOrDefault(false)) return true
             }
             return false
         } finally {
             // Bu sırada telefonun Wi-Fi'si de kısa süre kopabilir; listeden çıkarmayı birkaç kez dene.
-            for (i in 1..6) if (runCatching { clearKicks() }.isSuccess) break else pause(3000)
+            for (i in 1..10) if (runCatching { clearKicks() }.isSuccess) break else pause(3000)
         }
     }
 

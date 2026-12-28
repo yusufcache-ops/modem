@@ -17,6 +17,8 @@ class ModemClientTest {
     private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     private var token = "555001"
     private var corrupt = false
+    @Volatile private var bounce = false
+    @Volatile private var down = 0
     private var page = ""
 
     private val policy = linkedMapOf("AP1" to "Disabled", "AP2" to "Disabled", "AP5" to "Disabled")
@@ -31,6 +33,7 @@ class ModemClientTest {
         val f = LinkedHashMap<String, String>()
         body.split("&").forEach { f[it.substringBefore("=")] = URLDecoder.decode(it.substringAfter("="), "UTF-8") }
         assertEquals(token, f["_sessionTOKEN"]); assertTrue(head.any { it.startsWith("Check:") })
+        if ("policy" in q) down = if (bounce) 3 else 0
         if ("policy" in q) repeat(f["_InstNum"]!!.toInt()) { policy[f["_InstID_$it"]!!] = f["ACLPolicy_$it"]!! }
         else if (f["IF_ACTION"] == "Delete") acl.removeAll { it["_InstID"] == f["_InstID"] }
         else acl += LinkedHashMap(f).apply { put("_InstID", "ACL${acl.size + 1}"); remove("_sessionTOKEN"); remove("IF_ACTION") }
@@ -46,6 +49,14 @@ class ModemClientTest {
         assertTrue(kicks > 0)
         assertEquals("elle eklenen satır kalır, bizimki gider", listOf("Elle"), acl.map { it["Name"] })
         assertEquals(mapOf("AP1" to "Ban", "AP2" to "Disabled", "AP5" to "Ban"), policy)
+    }
+
+    @Test fun kipDegisirkenWifiKopsaDaTemizlenir() {
+        client.login("Epuser", "p&ş+")
+        bounce = true
+        assertTrue(client.kick(mac) { })
+        assertTrue(acl.isEmpty())
+        assertEquals("Ban", policy["AP1"])
     }
 
     @Test fun beyazListeyeDokunulmaz() {
@@ -78,6 +89,8 @@ class ModemClientTest {
     }
 
     private fun serve(socket: java.net.Socket) {
+        // Wi-Fi koptuğunda modem yanıt vermez.
+        if (down > 0) { down--; return }
         val input = socket.getInputStream().bufferedReader()
         val first = input.readLine() ?: return
         val head = generateSequence { input.readLine().takeIf { it.isNotEmpty() } }.toList()
@@ -86,6 +99,7 @@ class ModemClientTest {
         val length = head.firstOrNull { it.startsWith("Content-Length:", true) }?.substringAfter(":")?.trim()?.toInt() ?: 0
         val body = CharArray(length).also { var n = 0; while (n < length) n += input.read(it, n, length - n) }.concatToString()
             if ("menuView" in q) page = q.substringAfter("_tag=").substringBefore("&").let { if (it == "homePage") "home" else it } else if (q == "/") page = "home"
+            val dropReply = { bounce && down == 3 }
             val out = when {
                 first.startsWith("POST") && "parentctrl" in q -> rulePost(body, head)
                 first.startsWith("POST") && "macfilter" in q -> aclPost(q, body, head)
@@ -112,6 +126,7 @@ class ModemClientTest {
                 else -> "<html><script>var pubKey = \"-----BEGIN PUBLIC KEY-----\\n" +
                     Base64.getEncoder().encodeToString(keys.public.encoded).chunked(64).joinToString("\\n") + "\\n-----END PUBLIC KEY-----\";</script></html>"
             }.toByteArray()
+        if (dropReply()) return
         val cookie = if (sid) "" else "Set-Cookie: SID=abc; path=/; HttpOnly\r\n"
         socket.getOutputStream().run {
             write("HTTP/1.1 200 OK\r\n${cookie}Content-Length: ${out.size}\r\nConnection: close\r\n\r\n".toByteArray()); write(out); flush()

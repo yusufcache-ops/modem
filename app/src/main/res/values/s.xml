@@ -1,0 +1,3 @@
+<resources><style name="T" parent="android:Theme.Material.NoActionBar">
+<item name="android:colorAccent">#C6F24E</item><item name="android:windowBackground">@android:color/black</item>
+</style></resources>

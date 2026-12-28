@@ -1,0 +1,3 @@
+- Modeme web sayfası açmadan giriş denemesi
+- Ebeveyn kontrolü isteğinin yapısını öğrenme
+- Uygulama içi güncelleme

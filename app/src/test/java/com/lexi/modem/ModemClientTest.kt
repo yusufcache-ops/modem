@@ -117,6 +117,15 @@ class ModemClientTest {
         assertThrows(ModemException::class.java) { client.devices() }
     }
 
+    @Test fun satirlar() {
+        val d = listOf(Device("A", mac, "192.168.1.5"), Device("Ben", "aa:aa:aa:aa:aa:aa", "192.168.1.9"))
+        val other = "bb:bb:bb:bb:bb:bb"
+        val r = AppState.rowsOf(d, listOf(Rule("1", ModemClient.ruleName(mac), mac, true), Rule("2", ModemClient.ruleName(other), other, true), Rule("3", "Elle", "aa:aa:aa:aa:aa:aa", true)), "192.168.1.9")
+        assertEquals(listOf("Ben" to false, "A" to true, "" to true), r.map { it.device.name to it.cut })
+        assertEquals(listOf(true, false, false), r.map { it.own })
+        assertFalse(r.last().online)
+    }
+
     @Test fun guncellemeSurumu() {
         val j = """{"tag_name":"build-5","name":"Modem 0.2.5","assets":[{"name":"modem-5.apk","browser_download_url":"u","size":1}]}"""
         assertEquals("0.2.5", Updater.parseRelease(j, 4)?.name)

@@ -1,1 +1,5 @@
-- Kesme ya da açmadan sonra çıkan yanlış "olmadı" uyarısı düzeltildi
+- Yepyeni "Gece camı" görünümü ve yan cam menü
+- Gösterge panosu: internet gecikmesi, cihaz sayısı, son olaylar
+- Cihazlarda internet aç/kapat anahtarı
+- Yeni uygulama ikonu
+- Modem oturumu kapanırsa kendiliğinden yeniden bağlanma

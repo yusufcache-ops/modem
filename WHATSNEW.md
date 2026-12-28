@@ -1,2 +1,2 @@
-- Modem sayfası uygulamadan kaldırıldı
-- Ayar komutlarının biçimi arka planda okunuyor
+- Her cihazda "İnterneti kes" ve "İnterneti aç" düğmesi
+- Kural modeme yazılınca geri okunup doğrulanıyor

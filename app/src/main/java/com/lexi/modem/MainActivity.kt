@@ -25,10 +25,12 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.net.Inet4Address
+import java.util.concurrent.Executors
 import com.lexi.modem.update.UpdateState
 import com.lexi.modem.update.Updater
 
-/** Modeme sayfa açmadan girer, cihazları listeler, ayar komutlarının biçimini okur. Ayar değiştirmez, şifreyi saklamaz. */
+/** Modeme girer, cihazları listeler, seçilen cihazın internetini keser ya da açar. Şifreyi saklamaz. */
 class MainActivity : Activity() {
     private val lime = Color.parseColor("#C6F24E")
     private val soft = Color.parseColor("#9AA3A7")
@@ -41,6 +43,10 @@ class MainActivity : Activity() {
     private lateinit var copy: Button
     private lateinit var update: Button
     private var report = ""
+    private var client: ModemClient? = null
+    private var ownIp = ""
+    private val worker = Executors.newSingleThreadExecutor()
+    private val warn = Color.parseColor("#FF9D5C")
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -118,6 +124,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         Updater.listeners.remove(onState)
+        worker.shutdown()
         super.onDestroy()
     }
 
@@ -153,7 +160,6 @@ class MainActivity : Activity() {
     }
 
     private fun start() {
-        val warn = Color.parseColor("#FF9D5C")
         val host = address.text.toString().trim().removePrefix("http://").trimEnd('/')
         val name = user.text.toString().trim()
         val secret = pass.text.toString()
@@ -169,47 +175,68 @@ class MainActivity : Activity() {
             } == true
         } ?: return say("Wi-Fi bağlı görünmüyor. Ev ağına bağlanıp tekrar dene.", warn)
         cm.bindProcessToNetwork(wifi)
+        ownIp = cm.getLinkProperties(wifi)?.linkAddresses?.map { it.address }?.firstOrNull { it is Inet4Address }?.hostAddress.orEmpty()
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(pass.windowToken, 0)
 
-        go.isEnabled = false
-        copy.visibility = View.GONE
         list.removeAllViews()
-        say("Modeme giriliyor…")
-        val head = "Modem ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}\n"
-        Thread {
-            var step = "giriş"
-            var devices = emptyList<Device>()
-            val result = runCatching {
-                val c = ModemClient("http://$host")
-                c.login(name, secret)
-                step = "cihaz listesi"
-                devices = c.devices()
-                runOnUiThread { show(devices) }
-                step = "komut okuma"
-                c.explore { p -> runOnUiThread { say("${devices.size} cihaz bulundu. $p", lime) } }
-            }
-            val error = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
-            report = head + (if (error == null) "Durum: tamam" else "Durum: $step olmadı: $error") +
-                "\nCihaz sayısı: ${devices.size}\n" + result.getOrDefault("")
-            runOnUiThread {
-                go.isEnabled = true
-                copy.visibility = View.VISIBLE
-                if (error == null) say("${devices.size} cihaz bulundu, rapor hazır. Raporu kopyala'ya bas.", lime)
-                else say("${step.replaceFirstChar { it.uppercase() }} olmadı: $error. Üst üste deneme, raporu gönder.", warn)
-            }
-        }.start()
+        val c = ModemClient("http://$host")
+        client = c
+        run("Modeme giriliyor…", "Giriş") { c.login(name, secret); null }
     }
 
-    private fun show(devices: List<Device>) {
+    /** Modem işini sırayla arka planda yapar, sonunda listeyi yeniden okur. */
+    private fun run(busy: String, what: String, work: () -> String?) {
+        val c = client ?: return
+        say(busy)
+        lock(true)
+        worker.execute {
+            var devices = emptyList<Device>()
+            var rules = emptyList<Rule>()
+            var details = ""
+            val done = runCatching { work() }
+            val read = if (what == "Giriş" && done.isFailure) null else runCatching { devices = c.devices(); rules = c.rules(); details = c.details() }
+            val error = (done.exceptionOrNull() ?: read?.exceptionOrNull())?.let { it.message ?: it.javaClass.simpleName }
+            report = "Modem ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}\n$what: ${error ?: "tamam"}\nCihaz sayısı: ${devices.size}\n${c.log()}$details"
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                lock(false)
+                copy.visibility = View.VISIBLE
+                if (read?.isSuccess == true) show(devices, rules)
+                if (error == null) say(done.getOrNull() ?: "${devices.size} cihaz bağlı.", lime)
+                else say("$what olmadı: $error" + if (what == "Giriş") ". Üst üste deneme, raporu gönder." else ". Raporu gönder.", warn)
+            }
+        }
+    }
+
+    private fun lock(on: Boolean) {
+        go.isEnabled = !on
+        for (i in 0 until list.childCount) list.getChildAt(i).findViewWithTag<View>("kes")?.isEnabled = !on
+    }
+
+    private fun show(devices: List<Device>, rules: List<Rule>) {
         list.removeAllViews()
-        devices.forEach { d ->
-            list.addView(TextView(this).apply {
-                text = d.name.ifEmpty { "Adsız cihaz" } + "\n" + d.ip
-                setTextColor(Color.WHITE); textSize = 15f
+        // Kesilen cihaz ağdan düşmüş olsa da listede kalsın ki yeniden açılabilsin.
+        val mine = rules.filter { it.name == ModemClient.ruleName(it.mac) && it.enabled }
+        val gone = mine.filter { r -> devices.none { it.mac == r.mac } }.map { Device("Bağlı değil", it.mac, it.mac) }
+        (devices + gone).forEach { d ->
+            val cut = mine.any { it.mac == d.mac }
+            val name = d.name.ifEmpty { "Adsız cihaz" }
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
                 background = box("#14181A", true)
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setPadding(dp(16), dp(12), dp(16), dp(14))
                 layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) }
+            }
+            card.addView(TextView(this).apply {
+                text = name + "\n" + d.ip + if (cut) "   İnternet kesik" else ""
+                setTextColor(if (cut) warn else Color.WHITE); textSize = 15f
             })
+            if (ownIp.isNotEmpty() && d.ip == ownIp) card.addView(TextView(this).apply { text = "Bu telefon"; setTextColor(soft); textSize = 13f })
+            else card.addView(button(if (cut) "İnterneti aç" else "İnterneti kes", cut) {
+                if (cut) run("$name açılıyor…", "Açma") { client?.unblock(d.mac); "$name interneti açıldı." }
+                else run("$name kesiliyor…", "Kesme") { client?.block(d.mac); "$name interneti kesildi." }
+            }.apply { tag = "kes" })
+            list.addView(card)
         }
     }
 

@@ -7,11 +7,34 @@ import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLDecoder
+import java.security.KeyPairGenerator
+import java.util.Base64
+import javax.crypto.Cipher
 import kotlin.concurrent.thread
 
 class ModemClientTest {
+    private val saved = mutableListOf<LinkedHashMap<String, String>>()
+    private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+    private var token = "555001"
+    private var corrupt = false
+
+    private fun rulePost(body: String, head: List<String>): String {
+        val check = head.first { it.startsWith("Check:") }.substringAfter(":").trim()
+        val plain = Cipher.getInstance("RSA/ECB/PKCS1Padding").run { init(Cipher.DECRYPT_MODE, keys.private); String(doFinal(Base64.getDecoder().decode(check))) }
+        val f = LinkedHashMap<String, String>()
+        body.split("&").forEach { f[it.substringBefore("=")] = URLDecoder.decode(it.substringAfter("="), "UTF-8") }
+        if (plain != ModemClient.sha256(body) || f.remove("_sessionTOKEN") != token) return "<r><IF_ERRORSTR>SessionTimeout</IF_ERRORSTR></r>"
+        token = "555" + (100..999).random()
+        val id = f["_InstID"]
+        when (f.remove("IF_ACTION")) {
+            "Delete" -> saved.removeAll { it["_InstID"] == id }
+            else -> if (id == "-1") { f["_InstID"] = "DEV.N${saved.size}"; if (corrupt) f["ChildId"] = ""; saved += f }
+                else saved.first { it["_InstID"] == id }.putAll(f)
+        }
+        return "<r><IF_ERRORSTR>SUCC</IF_ERRORSTR><IF_ERRORPARAM>SUCC</IF_ERRORPARAM></r>"
+    }
+
     private var posts = 0
-    private val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
     private var logged = false
     private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1")).also { srv ->
         thread(isDaemon = true) { runCatching { while (true) srv.accept().use { serve(it) } } }
@@ -22,11 +45,14 @@ class ModemClientTest {
         val first = input.readLine() ?: return
         val head = generateSequence { input.readLine().takeIf { it.isNotEmpty() } }.toList()
         val q = first.split(" ")[1]
-        asked += first
         val sid = head.any { it.startsWith("Cookie:") && "SID=abc" in it }
         val length = head.firstOrNull { it.startsWith("Content-Length:", true) }?.substringAfter(":")?.trim()?.toInt() ?: 0
         val body = CharArray(length).also { var n = 0; while (n < length) n += input.read(it, n, length - n) }.concatToString()
             val out = when {
+                first.startsWith("POST") && "parentctrl" in q -> rulePost(body, head)
+                "menuView" in q && "parentCtrl" in q -> FORM + "<script>_sessionTmpToken = \"" + token.map { "\\x%02x".format(it.code) }.joinToString("") + "\";</script>"
+                "parentctrl" in q -> "<r><OBJ_PARENT_CONTROL_ID>" + saved.joinToString("") { m ->
+                    "<Instance>" + m.entries.joinToString("") { "<ParaName>${it.key}</ParaName><ParaValue>${it.value}</ParaValue>" } + "</Instance>" } + "</OBJ_PARENT_CONTROL_ID></r>"
                 first.startsWith("POST") -> {
                     posts++
                     val f = body.split("&").associate {
@@ -39,13 +65,8 @@ class ModemClientTest {
                 "login_token" in q -> "<ajax_response_xml_root>7391</ajax_response_xml_root>"
                 "wlan_homepage" in q && logged && sid -> "<r><OBJ_ACCESSDEV_ID><Instance><ParaName>HostName</ParaName><ParaValue>A&amp;B</ParaValue>" +
                     "<ParaName>MACAddress</ParaName><ParaValue>D6:26:00:00:00:01</ParaValue><ParaName>IPAddress</ParaName><ParaValue>192.168.1.6</ParaValue></Instance></OBJ_ACCESSDEV_ID></r>"
-                "menuView" in q && "parentCtrl" in q -> "<!-- gizle --><form>" + "x".repeat(300) + "</form>\nvar u='/?_type=menuData&_tag=pc_lua.lua';"
-                "menuView" in q && "reboot" in q -> "y".repeat(300) + "/?_type=menuData&_tag=reboot_lua.lua"
-                "pc_lua" in q -> "<r><OBJ_PC_ID><Instance><ParaName>_InstID</ParaName><ParaValue>DEV.PC1</ParaValue><ParaName>Name</ParaName><ParaValue>Ali</ParaValue>" +
-                    "<ParaName>Enable</ParaName><ParaValue>1</ParaValue><ParaName>KeyPassphrase</ParaName><ParaValue>12345</ParaValue></Instance></OBJ_PC_ID></r>"
-                "a.js" in q -> "x.setRequestHeader('Check', rsa(b)); var mac='d6:26:00:00:00:01'"
-                "menuView" in q -> ""
-                else -> "<html><script src='/js/a.js'></script>\nvar menuTreeJSON=[{\"id\":\"parentCtrl\"},{\"id\":\"devMgr\"}];\n_sessionTmpToken = \"\\\\x31\\\\x32\\\\x33\\\\x34\\\\x35\";</html>"
+                else -> "<html><script>var pubKey = \"-----BEGIN PUBLIC KEY-----\\n" +
+                    Base64.getEncoder().encodeToString(keys.public.encoded).chunked(64).joinToString("\\n") + "\\n-----END PUBLIC KEY-----\";</script></html>"
             }.toByteArray()
         val cookie = if (sid) "" else "Set-Cookie: SID=abc; path=/; HttpOnly\r\n"
         socket.getOutputStream().run {
@@ -62,15 +83,28 @@ class ModemClientTest {
         assertEquals(listOf(Device("A&B", "d6:26:00:00:00:01", "192.168.1.6")), client.devices())
     }
 
-    @Test fun kesifYalnizcaOkur() {
+    private val mac = "d6:26:00:00:00:01"
+
+    @Test fun kesVeAc() {
+        saved += linkedMapOf("_InstID" to "DEV.X", "Name" to "Baskasi", "ChildId" to mac, "Enable" to "1")
         client.login("Epuser", "p&ş+")
-        val r = client.explore { }
-        listOf("menuTreeJSON", "SAYFA parentCtrl", "_InstID=DEV.PC1", "Name=***", "Enable=1", "KeyPassphrase=***", "setRequestHeader('Check'", "SAYFA devMgr").forEach {
-            assertTrue(it + "\n" + r, it in r)
-        }
-        listOf("Ali", "12345", "d6:26", "x31", "gizle").forEach { assertFalse(it, it in r) }
-        assertEquals("giriş dışında POST yok", 1, posts)
-        assertTrue(asked.none { "reboot_lua" in it })
+        client.block(mac)
+        val rule = saved.single { it["_InstID"] != "DEV.X" }
+        assertEquals(listOf(mac, "127", "1", "NotAllowed", "0", "59"), listOf("ChildId", "Week", "Enable", "FilterMode", "StartHour", "EndMin").map { rule[it] })
+        assertFalse("gönderilmemesi gerekenler", rule.keys.any { it.startsWith("sub_") || it.startsWith("URL") || it == "IPAddress" })
+        client.block(mac)
+        assertEquals("aynı kural iki kez eklenmez", 2, saved.size)
+        client.unblock(mac)
+        assertEquals("başkasının kuralına dokunulmaz", listOf("DEV.X"), saved.map { it["_InstID"] })
+        assertFalse(mac in client.log())
+    }
+
+    @Test fun yanlisKaydedilenKuralGeriAlinir() {
+        client.login("Epuser", "p&ş+")
+        corrupt = true
+        val e = assertThrows(ModemException::class.java) { client.block(mac) }
+        assertTrue(e.message, "geri alındı" in e.message!!)
+        assertTrue(saved.isEmpty())
     }
 
     @Test fun yanlisSifreTekDenenir() {
@@ -86,3 +120,12 @@ class ModemClientTest {
         assertNull(Updater.parseRelease(j, 5))
     }
 }
+
+private const val FORM = """<div id="template_ParentCtrl" style="display:none;"><form class="form_content">
+<input type="radio" id="Enable1:ParentCtrl" name="Enable:ParentCtrl" value="1"/><input type="radio" id="Enable0:ParentCtrl" name="Enable:ParentCtrl" value="0" checked="checked"/>
+<input type="hidden" id="_InstID" value="-1"><input type="hidden" id="ChildId" _LuQUID_splitMACID="sub_ChildId" value="">
+<input type="hidden" class="PostIgnore" id="IPAddress" value=""><input type="hidden" id="Week" value="">
+<input type="text" class="inputNorm" id="Name:ParentCtrl" name="Name:ParentCtrl" value=""/><input class="mac" name="sub_ChildId0" type="text">
+<select id="StartHour" class="group_HourStart"></select><select id="EndMin" class="group_MinuteEnd"></select>
+<select id="FilterMode" name="FilterMode"><option value="Allowed">a</option><option value="NotAllowed" selected>b</option></select>
+<input type="hidden" id="URLCnt" value="0"><input type="button" id="Btn_apply" value="Apply"></form></div><input id="disarida" value="1">"""

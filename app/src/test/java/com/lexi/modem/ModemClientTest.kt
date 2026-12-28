@@ -17,6 +17,7 @@ class ModemClientTest {
     private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     private var token = "555001"
     private var corrupt = false
+    private var page = ""
 
     private fun rulePost(body: String, head: List<String>): String {
         val check = head.first { it.startsWith("Check:") }.substringAfter(":").trim()
@@ -48,6 +49,7 @@ class ModemClientTest {
         val sid = head.any { it.startsWith("Cookie:") && "SID=abc" in it }
         val length = head.firstOrNull { it.startsWith("Content-Length:", true) }?.substringAfter(":")?.trim()?.toInt() ?: 0
         val body = CharArray(length).also { var n = 0; while (n < length) n += input.read(it, n, length - n) }.concatToString()
+            if ("menuView" in q) page = if ("homePage" in q) "home" else "kural" else if (q == "/") page = "home"
             val out = when {
                 first.startsWith("POST") && "parentctrl" in q -> rulePost(body, head)
                 "menuView" in q && "parentCtrl" in q -> FORM + "<script>_sessionTmpToken = \"" + token.map { "\\x%02x".format(it.code) }.joinToString("") + "\";</script>"
@@ -63,7 +65,7 @@ class ModemClientTest {
                 }
                 "login_entry" in q -> """{"lockingTime":0,"sess_token":"99"}"""
                 "login_token" in q -> "<ajax_response_xml_root>7391</ajax_response_xml_root>"
-                "wlan_homepage" in q && logged && sid -> "<r><OBJ_ACCESSDEV_ID><Instance><ParaName>HostName</ParaName><ParaValue>A&amp;B</ParaValue>" +
+                "wlan_homepage" in q && logged && sid && page == "home" -> "<r><OBJ_ACCESSDEV_ID><Instance><ParaName>HostName</ParaName><ParaValue>A&amp;B</ParaValue>" +
                     "<ParaName>MACAddress</ParaName><ParaValue>D6:26:00:00:00:01</ParaValue><ParaName>IPAddress</ParaName><ParaValue>192.168.1.6</ParaValue></Instance></OBJ_ACCESSDEV_ID></r>"
                 else -> "<html><script>var pubKey = \"-----BEGIN PUBLIC KEY-----\\n" +
                     Base64.getEncoder().encodeToString(keys.public.encoded).chunked(64).joinToString("\\n") + "\\n-----END PUBLIC KEY-----\";</script></html>"
@@ -89,6 +91,7 @@ class ModemClientTest {
         saved += linkedMapOf("_InstID" to "DEV.X", "Name" to "Baskasi", "ChildId" to mac, "Enable" to "1")
         client.login("Epuser", "p&ş+")
         client.block(mac)
+        assertEquals("kesmeden sonra liste okunabilir", 1, client.devices().size)
         val rule = saved.single { it["_InstID"] != "DEV.X" }
         assertEquals(listOf(mac, "127", "1", "NotAllowed", "0", "59"), listOf("ChildId", "Week", "Enable", "FilterMode", "StartHour", "EndMin").map { rule[it] })
         assertFalse("gönderilmemesi gerekenler", rule.keys.any { it.startsWith("sub_") || it.startsWith("URL") || it == "IPAddress" })

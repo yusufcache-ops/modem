@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private var report = ""
     private var client: ModemClient? = null
     private var ownIp = ""
+    private var lastDevices = emptyList<Device>()
     private val worker = Executors.newSingleThreadExecutor()
     private val warn = Color.parseColor("#FF9D5C")
 
@@ -179,6 +180,7 @@ class MainActivity : Activity() {
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(pass.windowToken, 0)
 
         list.removeAllViews()
+        lastDevices = emptyList()
         val c = ModemClient("http://$host")
         client = c
         run("Modeme giriliyor…", "Giriş") { c.login(name, secret); null }
@@ -190,13 +192,16 @@ class MainActivity : Activity() {
         say(busy)
         lock(true)
         worker.execute {
-            var devices = emptyList<Device>()
+            var devices = lastDevices
             var rules = emptyList<Rule>()
             var details = ""
             val done = runCatching { work() }
-            val read = if (what == "Giriş" && done.isFailure) null else runCatching { devices = c.devices(); rules = c.rules(); details = c.details() }
-            val error = (done.exceptionOrNull() ?: read?.exceptionOrNull())?.let { it.message ?: it.javaClass.simpleName }
-            report = "Modem ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}\n$what: ${error ?: "tamam"}\nCihaz sayısı: ${devices.size}\n${c.log()}$details"
+            val read = if (what == "Giriş" && done.isFailure) null else runCatching { rules = c.rules(); if (what == "Giriş") details = c.details() }
+            // Liste tazelenemezse işlem başarısız sayılmaz, eldeki liste gösterilir.
+            val fresh = if (read?.isSuccess == true) runCatching { c.devices() } else null
+            fresh?.onSuccess { devices = it; lastDevices = it }
+            val error = (done.exceptionOrNull() ?: read?.exceptionOrNull() ?: fresh?.exceptionOrNull()?.takeIf { what == "Giriş" })?.let { it.message ?: it.javaClass.simpleName }
+            report = "Modem ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}\n$what: ${error ?: "tamam"}\nListe: ${fresh?.exceptionOrNull()?.message ?: "tamam"}\nCihaz sayısı: ${devices.size}\n${c.log()}$details"
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 lock(false)

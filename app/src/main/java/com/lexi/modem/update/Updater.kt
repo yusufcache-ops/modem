@@ -51,7 +51,7 @@ object Updater {
         if (code <= installedCode) return null
         val assets = o.optJSONArray("assets") ?: return null
         val apk = (0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name").endsWith(".apk") } ?: return null
-        val name = o.optString("name").ifBlank { "0.4.$code" }.removePrefix("Modem ").trim()
+        val name = o.optString("name").ifBlank { "0.5.$code" }.removePrefix("Modem ").trim()
         return UpdateInfo(code, name, o.optString("body").trim(), apk.optString("browser_download_url"), apk.optLong("size"))
     }
 
@@ -120,7 +120,7 @@ object Updater {
             (URL("https://raw.githubusercontent.com/$repo/build-$code/WHATSNEW.md").openConnection() as HttpURLConnection)
                 .apply { connectTimeout = 8_000; readTimeout = 8_000 }.inputStream.bufferedReader().readText().trim()
         }.getOrDefault("")
-        return UpdateInfo(code, "0.4.$code", notes, "https://github.com/$repo/releases/download/build-$code/modem-$code.apk", 0)
+        return UpdateInfo(code, "0.5.$code", notes, "https://github.com/$repo/releases/download/build-$code/modem-$code.apk", 0)
     }
 
     /** İndirir ve sistem kurulum penceresini açar. */

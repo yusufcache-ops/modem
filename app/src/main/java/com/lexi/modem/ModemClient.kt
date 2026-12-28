@@ -80,7 +80,14 @@ class ModemClient(private val base: String) {
     }
 
     fun devices(): List<Device> {
-        val xml = call("/?_type=menuData&_tag=wlan_homepage_lua.lua&InstNum=5")
+        // Modem bu veriyi yalnızca son açılan sayfa ana sayfaysa verir; kural sayfasından sonra geri dönmek gerekir.
+        val data = "/?_type=menuData&_tag=wlan_homepage_lua.lua&InstNum=5"
+        call("/")
+        var xml = call(data)
+        if ("OBJ_ACCESSDEV_ID" !in xml) {
+            call("/?_type=menuView&_tag=homePage&Menu3Location=0")
+            xml = call(data)
+        }
         if ("OBJ_ACCESSDEV_ID" !in xml) throw ModemException("cihaz listesi gelmedi (oturum açılmamış olabilir)")
         return parseDevices(xml)
     }

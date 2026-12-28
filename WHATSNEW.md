@@ -1,2 +1,1 @@
-- Her cihazda "İnterneti kes" ve "İnterneti aç" düğmesi
-- Kural modeme yazılınca geri okunup doğrulanıyor
+- Kesme ya da açmadan sonra çıkan yanlış "olmadı" uyarısı düzeltildi

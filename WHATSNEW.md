@@ -1,6 +1,2 @@
-- Yepyeni "Gece camı" görünümü ve yan cam menü
-- Gösterge panosu: internet gecikmesi, cihaz sayısı, son olaylar
-- Cihazlarda internet aç/kapat anahtarı
-- Yeni uygulama ikonu
-- Modem oturumu kapanırsa kendiliğinden yeniden bağlanma
-- Uygulama açılınca otomatik bağlanma (şifre telefonda şifreli saklanır, çıkışta silinir)
+- Kesmenin açık bağlantılara etkisi ekranda açıklanıyor
+- Cihazı anında düşürmek için modemin Wi-Fi erişim bölümü okunuyor (rapora eklenir)

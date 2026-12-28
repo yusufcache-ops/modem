@@ -257,7 +257,7 @@ private fun Devices(s: AppState) = Page(s, Screen.DEVICES, { RoundButton(Icons.R
             if (i < s.rows.lastIndex) Box(Modifier.padding(end = 8.dp)) { Line() }
         }
     }
-    Label("Anahtarı kapatınca o cihazın interneti kesilir, Wi-Fi bağlantısı kalır.", 12.5.sp, Modifier.enter(2).padding(horizontal = 4.dp), ink(.62f), lines = 3, line = 18.sp)
+    Label("Anahtarı kapatınca yeni bağlantılar hemen kesilir. Açık video ya da uygulama, cihaz Wi-Fi'yi yenileyene kadar sürebilir.", 12.5.sp, Modifier.enter(2).padding(horizontal = 4.dp), ink(.62f), lines = 3, line = 18.sp)
 }
 
 @Composable

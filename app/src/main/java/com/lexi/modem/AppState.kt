@@ -43,6 +43,7 @@ class AppState(private val ctx: Context?) {
     private var ownIp = ""
     private var user = ""
     private var secret = ""
+    private var details = ""
 
     private val vault = ctx?.let(::Vault)
     var saved: Login? = vault?.load()
@@ -87,7 +88,6 @@ class AppState(private val ctx: Context?) {
         busy = true
         scope.launch {
             val c = ModemClient("http://$h")
-            var details = ""
             val r = runCatching { withContext(io) { c.login(user, secret); read(c).also { details = c.details() } } }
             busy = false
             r.onSuccess {
@@ -98,7 +98,7 @@ class AppState(private val ctx: Context?) {
                 loginError = text(it)
                 if (it is LoginRejected) { forget(); loginError += ". Üst üste deneme, modem kilitlenebilir." }
             }
-            keepReport(c, "Giriş", r.exceptionOrNull(), details)
+            keepReport(c, "Giriş", r.exceptionOrNull())
         }
     }
 
@@ -117,7 +117,7 @@ class AppState(private val ctx: Context?) {
         work(if (on) "Açma" else "Kesme", row.device.mac, done = {
             val t = if (on) "$name interneti açıldı" else "$name interneti kesildi"
             log(t, if (on) Tone.OK else Tone.WARN)
-            notice = Notice(if (on) "İnternet açıldı" else "İnternet kesildi", name, if (on) Tone.OK else Tone.WARN)
+            notice = Notice(if (on) "İnternet açıldı" else "İnternet kesildi", if (on) name else "$name: açık olan videolar bir süre sürebilir", if (on) Tone.OK else Tone.WARN)
         }) { if (on) it.unblock(row.device.mac) else it.block(row.device.mac) }
     }
 
@@ -136,7 +136,7 @@ class AppState(private val ctx: Context?) {
                 log("$what olmadı", Tone.ERROR)
                 notice = Notice("$what olmadı", text(error), Tone.ERROR)
             }
-            client?.let { keepReport(it, what, error, "") }
+            client?.let { keepReport(it, what, error) }
         }
     }
 
@@ -157,7 +157,7 @@ class AppState(private val ctx: Context?) {
         return rowsOf(c.devices(), rules, ownIp)
     }
 
-    private fun keepReport(c: ModemClient, what: String, error: Throwable?, details: String) {
+    private fun keepReport(c: ModemClient, what: String, error: Throwable?) {
         report = "Modem ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}\n$what: ${error?.let(::text) ?: "tamam"}\n" +
             "Cihaz sayısı: ${rows.size}\n${c.log()}$details"
     }

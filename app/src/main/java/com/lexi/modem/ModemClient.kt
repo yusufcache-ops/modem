@@ -177,7 +177,12 @@ class ModemClient(private val base: String) {
     fun details(): String = try {
         val page = view()
         val wlan = call("/?_type=menuView&_tag=wlanBasic&Menu3Location=0")
-        "\n=== KURAL FORMU\n" + tags(page) +
+        val access = call("/?_type=menuView&_tag=wlanAdvanced&Menu3Location=0")
+        val data = Regex("_type=menuData&(?:amp;)?_tag=(\\w+\\.lua)").findAll(access).map { it.groupValues[1] }.distinct().take(4)
+            .joinToString("\n") { "VERİ $it " + shape(call("/?_type=menuData&_tag=$it")) }
+        "\n=== WI-FI ERİŞİM\n" + tags(access) + "\n" + data + "\n" + redact(access.substringAfter("id=\"childPage\"")
+            .lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")).take(30_000) +
+            "\n=== KURAL FORMU\n" + tags(page) +
             "\n=== WI-FI FORMU\n" + tags(wlan).take(14_000) +
             "\n=== GÖNDERME KODU\n" + redact(around(home, Regex("InitialPostData\\s*=|IntegCheck|TimeCtl\\s*[=(]"), 1_800)).take(16_000)
     } catch (e: IOException) {
@@ -221,7 +226,7 @@ class ModemClient(private val base: String) {
                     when {
                         tag.isNotEmpty() -> "\n[$tag]"
                         value.isEmpty() || Regex("-?\\d{1,5}").matches(value) && !Regex("pass|key|pin|psk", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "$name=$value"
-                        name == "_InstID" -> "$name=$value"
+                        name == "_InstID" || Regex("policy|mode|action", RegexOption.IGNORE_CASE).containsMatchIn(name) && Regex("\\w{1,20}").matches(value) -> "$name=$value"
                         else -> "$name=***"
                     }
                 }

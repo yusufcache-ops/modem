@@ -1,5 +1,5 @@
 # main'e her push'ta imzalı APK derlenir ve "build-<numara>" sürümü olarak yayınlanır; uygulama buradan güncellenir.
-# Secret'lar: MODEM_KEYSTORE (keystore'un base64 hali), MODEM_PW
+# Secret: MODEM_KEYSTORE
 name: Modem APK
 on:
   push:
@@ -18,20 +18,17 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: 8.14.3 }
-      - name: İmza anahtarı
-        env:
-          KS: ${{ secrets.MODEM_KEYSTORE }}
-          PW: ${{ secrets.MODEM_PW }}
-        run: |
-          printf '%s' "$KS" | tr -d ' \n\r\t' | base64 -d > "$RUNNER_TEMP/imza.p12"
-          keytool -list -keystore "$RUNNER_TEMP/imza.p12" -storepass "$(printf '%s' "$PW" | tr -d ' \n\r\t')" > /dev/null \
-            || { echo "::error::Anahtar açılamadı: MODEM_KEYSTORE ya da MODEM_PW eksik veya yanlış."; exit 1; }
-          echo "MODEM_KEYSTORE_PATH=$RUNNER_TEMP/imza.p12" >> "$GITHUB_ENV"
+      # Tek secret: MODEM_KEYSTORE = şifre:keystore'un base64 hali
       - name: Test ve derleme
         env:
-          PW: ${{ secrets.MODEM_PW }}
+          KS: ${{ secrets.MODEM_KEYSTORE }}
         run: |
-          export MODEM_PW="$(printf '%s' "$PW" | tr -d ' \n\r\t')"
+          KS="$(printf '%s' "$KS" | tr -d ' \n\r\t')"
+          export MODEM_PW="${KS%%:*}" MODEM_KEYSTORE_PATH="$RUNNER_TEMP/imza.p12"
+          echo "::add-mask::$MODEM_PW"
+          printf '%s' "${KS#*:}" | base64 -d > "$MODEM_KEYSTORE_PATH"
+          keytool -list -keystore "$MODEM_KEYSTORE_PATH" -storepass "$MODEM_PW" > /dev/null \
+            || { echo "::error::Anahtar açılamadı: MODEM_KEYSTORE eksik veya yarım."; exit 1; }
           gradle --no-daemon testReleaseUnitTest assembleRelease
           cp app/build/outputs/apk/release/app-release.apk "modem-${MODEM_BUILD}.apk"
       - uses: softprops/action-gh-release@v2

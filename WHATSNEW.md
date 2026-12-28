@@ -1,3 +1,2 @@
-- Modeme web sayfası açmadan giriş denemesi
-- Ebeveyn kontrolü isteğinin yapısını öğrenme
-- Uygulama içi güncelleme
+- Modem sayfası uygulamadan kaldırıldı
+- Ayar komutlarının biçimi arka planda okunuyor

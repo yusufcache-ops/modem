@@ -68,10 +68,88 @@ class ModemClient(private val base: String) {
         return parseDevices(xml)
     }
 
+    /**
+     * Ayar komutlarının biçimini modemin kendi sayfa dosyalarından okur. Yalnızca GET yapar, hiçbir şey kaydetmez.
+     * Yeniden başlatma/sıfırlama için yalnızca sayfa metni okunur, veri adresine dokunulmaz.
+     */
+    fun explore(progress: (String) -> Unit): String {
+        val out = StringBuilder()
+        fun part(title: String, text: String, limit: Int) =
+            out.append("\n=== ").append(title).append(" (").append(text.length).append(")\n").append(redact(text).take(limit)).append('\n')
+        fun get(path: String) = try { call(path) } catch (e: Exception) { "HATA ${e.message}" }
+
+        progress("Menü okunuyor…")
+        val home = get("/")
+        val menu = home.lines().filter { Regex("menu\\w*(tree|json|item)|Menu3Location", RegexOption.IGNORE_CASE).containsMatchIn(it) }.joinToString("\n")
+        part("MENÜ", menu, 9_000)
+        part("ANA SAYFA İSTEK KODU", around(home, REQUEST_CODE), 9_000)
+
+        val ids = Regex("[\"']?id[\"']?\\s*[:=]\\s*[\"'](\\w{3,40})[\"']").findAll(home).map { it.groupValues[1] }.distinct()
+            .filter { WANTED.containsMatchIn(it) }.toList()
+        for (id in (KNOWN + ids).distinct().take(14)) {
+            progress("Sayfa okunuyor: $id")
+            val view = get("/?_type=menuView&_tag=$id&Menu3Location=0")
+            if (view.length < 200) { part("SAYFA $id", view, 200); continue }
+            val code = Regex("(?s)<!--.*?-->|<style.*?</style>").replace(view, "").lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+            part("SAYFA $id", code, if (id.contains("parent", true)) 32_000 else 11_000)
+            if (Regex("reboot|reset|restore|manag|mgr", RegexOption.IGNORE_CASE).containsMatchIn(id)) continue
+            Regex("_type=menuData&(?:amp;)?_tag=(\\w+\\.lua)").findAll(view).map { it.groupValues[1] }.distinct().take(4).forEach { tag ->
+                part("VERİ $tag", shape(get("/?_type=menuData&_tag=$tag")), 3_000)
+            }
+        }
+        Regex("<script[^>]+src=[\"']([^\"']+\\.js[^\"']*)[\"']").findAll(home).map { it.groupValues[1] }.distinct()
+            .filter { !it.contains("://") && !it.startsWith("//") }.take(15).forEach { src ->
+                progress("Kod okunuyor…")
+                val hit = around(get("/" + src.trimStart('/', '.')), REQUEST_CODE)
+                if (hit.isNotEmpty()) part("KOD $src", hit, 7_000)
+            }
+        return out.toString()
+    }
+
     private fun json(text: String, what: String) =
         runCatching { JSONObject(text) }.getOrElse { throw ModemException("$what beklenen biçimde değil") }
 
     companion object {
+        private val KNOWN = listOf("parentCtrl", "wlanBasic", "rebootAndReset")
+        private val WANTED = Regex("parent|wlanbasic|wlan_?conf|reboot|devmgr|devmanag|sysmanag|sysmgr", RegexOption.IGNORE_CASE)
+        private val REQUEST_CODE = Regex("setRequestHeader|_sessionTOKEN|_sessionTmpToken|encrypt|sha256|RSA", RegexOption.IGNORE_CASE)
+        private val MAC = Regex("\\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\\b")
+
+        /** Eşleşmelerin çevresindeki kodu alır, üst üste binen parçaları birleştirir. */
+        fun around(text: String, what: Regex, span: Int = 350): String {
+            val out = StringBuilder()
+            var end = 0
+            for (m in what.findAll(text)) {
+                val from = maxOf(end, m.range.first - span)
+                val to = minOf(text.length, m.range.last + span)
+                if (to <= from) continue
+                if (from > end) out.append("\n…\n")
+                out.append(text, from, to)
+                end = to
+            }
+            return out.toString()
+        }
+
+        /** Oturum anahtarlarını ve MAC adreslerini gizler. */
+        fun redact(text: String): String = text
+            .replace(Regex("(?:\\\\x[0-9a-fA-F]{2}){4,}"), "***")
+            .replace(Regex("(token\\w*[\"']?\\s*[:=]\\s*[\"'])[^\"'\\s]{4,}", RegexOption.IGNORE_CASE), "$1***")
+            .replace(Regex("\\b\\d{12,}\\b"), "***")
+            .replace(MAC, "**:**")
+
+        /** Veri yanıtının yapısı: alan adları kalır, yalnızca kısa sayı değerleri gösterilir. */
+        fun shape(xml: String): String =
+            Regex("<(OBJ_\\w+|Instance)>|<ParaName>(.*?)</ParaName>\\s*(?:<ParaValue>(.*?)</ParaValue>|<ParaValue/>)", RegexOption.DOT_MATCHES_ALL)
+                .findAll(xml).joinToString(" ") { m ->
+                    val (tag, name, value) = m.destructured
+                    when {
+                        tag.isNotEmpty() -> "\n[$tag]"
+                        value.isEmpty() || Regex("-?\\d{1,5}").matches(value) && !Regex("pass|key|pin|psk", RegexOption.IGNORE_CASE).containsMatchIn(name) -> "$name=$value"
+                        name == "_InstID" -> "$name=$value"
+                        else -> "$name=***"
+                    }
+                }
+
         fun sha256(s: String): String =
             MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 

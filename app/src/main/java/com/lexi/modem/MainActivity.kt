@@ -1,6 +1,5 @@
 package com.lexi.modem
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -13,21 +12,13 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.view.View
 import android.provider.Settings
 import android.text.InputType
-import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
-import android.webkit.CookieManager
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -36,20 +27,11 @@ import android.widget.TextView
 import android.widget.Toast
 import com.lexi.modem.update.UpdateState
 import com.lexi.modem.update.Updater
-import org.json.JSONArray
-import org.json.JSONObject
-import java.util.Collections
 
-/**
- * Deneme ekranı: önce sayfasız girişi dener, sonra modem sayfasını aynı oturumla açar ve kullanıcının
- * orada kaydettiği ayarın istek yapısını öğrenir. Kendisi hiçbir ayarı değiştirmez, şifreyi saklamaz.
- */
+/** Modeme sayfa açmadan girer, cihazları listeler, ayar komutlarının biçimini okur. Ayar değiştirmez, şifreyi saklamaz. */
 class MainActivity : Activity() {
     private val lime = Color.parseColor("#C6F24E")
     private val soft = Color.parseColor("#9AA3A7")
-    private val ui = Handler(Looper.getMainLooper())
-    private val core by lazy { assets.open("core.js").bufferedReader().use { it.readText() } }
-
     private lateinit var address: EditText
     private lateinit var user: EditText
     private lateinit var pass: EditText
@@ -57,26 +39,8 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var list: LinearLayout
     private lateinit var copy: Button
-    private lateinit var web: WebView
     private lateinit var update: Button
-    private lateinit var viaPage: Button
-    private lateinit var form: LinearLayout
-    private lateinit var topPane: ScrollView
-
-    private var host = ""
-    private var secret = ""
-    private var tried = false
-    private var direct = "denenmedi"
-    private val posts = LinkedHashSet<String>()
-    private var probed = false
-    private var ticks = 0
-    private var sinceLogin = 0
-    private var found = 0
-    private var fw = ""
-    private var loginText = ""
-    private var loginResult = "denenmedi"
-    private var fields = JSONArray()
-    private val requests: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    private var report = ""
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -109,15 +73,13 @@ class MainActivity : Activity() {
         setOnClickListener { click() }
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val noSuggest = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
         address = input("Modem adresi", "192.168.1.1", noSuggest)
         user = input("Kullanıcı adı", "", noSuggest)
         pass = input("Modem şifresi", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        go = button("Bağlan", true) { start(true) }
-        viaPage = button("Modem sayfasından gir", false) { start(false) }.apply { visibility = View.GONE }
+        go = button("Bağlan", true) { start() }
         update = button("Güncellemeleri denetle", false) { onUpdate() }
         status = TextView(this).apply {
             text = "Evdeki Wi-Fi'ye bağlıyken dene. Şifre kaydedilmez."
@@ -126,33 +88,18 @@ class MainActivity : Activity() {
         list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         copy = button("Raporu kopyala", false) { copyReport() }.apply { visibility = View.GONE }
 
-        form = LinearLayout(this).apply {
+        val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(12), dp(20), dp(20))
             addView(TextView(context).apply {
                 text = "Modem ${BuildConfig.VERSION_NAME}"; textSize = 24f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
             })
-            listOf(address, user, pass, go, viaPage, status, list, copy, update).forEach { addView(it) }
+            listOf(address, user, pass, go, status, list, copy, update).forEach { addView(it) }
         }
-        web = WebView(this).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
-            settings.builtInZoomControls = true
-            settings.displayZoomControls = false
-            settings.allowFileAccess = false
-            @Suppress("DEPRECATION")
-            settings.savePassword = false
-            webViewClient = client
-            visibility = View.GONE
-        }
-        topPane = ScrollView(this).apply { addView(form) }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            addView(topPane, LinearLayout.LayoutParams(MATCH_PARENT, 0, 3f))
-            addView(web, LinearLayout.LayoutParams(MATCH_PARENT, 0, 2f))
+            addView(ScrollView(context).apply { addView(form) }, LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
             setOnApplyWindowInsetsListener { v, i ->
                 if (Build.VERSION.SDK_INT >= 30) {
                     val b = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
@@ -171,8 +118,6 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         Updater.listeners.remove(onState)
-        ui.removeCallbacksAndMessages(null)
-        web.destroy()
         super.onDestroy()
     }
 
@@ -207,11 +152,13 @@ class MainActivity : Activity() {
         Updater.install(this)
     }
 
-    private fun start(tryDirect: Boolean) {
-        host = address.text.toString().trim().removePrefix("http://").trimEnd('/')
-        secret = pass.text.toString()
-        if (!isPrivate(host)) return say("Adres 192.168.1.1 gibi bir ev ağı adresi olmalı.", Color.parseColor("#FF9D5C"))
-        if (user.text.isBlank() || secret.isEmpty()) return say("Kullanıcı adı ve şifreyi yaz.", Color.parseColor("#FF9D5C"))
+    private fun start() {
+        val warn = Color.parseColor("#FF9D5C")
+        val host = address.text.toString().trim().removePrefix("http://").trimEnd('/')
+        val name = user.text.toString().trim()
+        val secret = pass.text.toString()
+        if (!isPrivate(host)) return say("Adres 192.168.1.1 gibi bir ev ağı adresi olmalı.", warn)
+        if (name.isEmpty() || secret.isEmpty()) return say("Kullanıcı adı ve şifreyi yaz.", warn)
 
         // Mobil veri ya da başka ağ açıkken bile isteklerin Wi-Fi'den gitmesi için.
         val cm = getSystemService(ConnectivityManager::class.java)
@@ -220,159 +167,44 @@ class MainActivity : Activity() {
             cm.getNetworkCapabilities(it)?.let { c ->
                 c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             } == true
-        } ?: return say("Wi-Fi bağlı görünmüyor. Ev ağına bağlanıp tekrar dene.", Color.parseColor("#FF9D5C"))
+        } ?: return say("Wi-Fi bağlı görünmüyor. Ev ağına bağlanıp tekrar dene.", warn)
         cm.bindProcessToNetwork(wifi)
-
         getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(pass.windowToken, 0)
-        tried = false; probed = false; ticks = 0; sinceLogin = 0; found = 0
-        fw = ""; loginText = ""; loginResult = "denenmedi"; fields = JSONArray(); requests.clear(); posts.clear()
-        list.removeAllViews()
-        copy.visibility = View.GONE
-        viaPage.visibility = View.GONE
-        go.isEnabled = false
-        ui.removeCallbacksAndMessages(null)
-        if (!tryDirect) return openPage(emptyList())
 
-        say("Sayfa açmadan giriş deneniyor…")
-        val base = "http://$host"
-        val name = user.text.toString().trim()
-        val key = secret
+        go.isEnabled = false
+        copy.visibility = View.GONE
+        list.removeAllViews()
+        say("Modeme giriliyor…")
+        val head = "Modem ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}\n"
         Thread {
-            val c = ModemClient(base)
-            val result = runCatching { c.login(name, key); c.devices() }
-            ui.post {
-                if (isDestroyed) return@post
-                result.onSuccess {
-                    direct = "başarılı, ${it.size} cihaz"
-                    openPage(c.cookieList())
-                }.onFailure {
-                    direct = "olmadı: ${it.message ?: it.javaClass.simpleName}"
-                    finish("Sayfasız giriş $direct. İstersen bir kez \"Modem sayfasından gir\"i dene.", false)
-                    viaPage.visibility = View.VISIBLE
-                }
+            var step = "giriş"
+            var devices = emptyList<Device>()
+            val result = runCatching {
+                val c = ModemClient("http://$host")
+                c.login(name, secret)
+                step = "cihaz listesi"
+                devices = c.devices()
+                runOnUiThread { show(devices) }
+                step = "komut okuma"
+                c.explore { p -> runOnUiThread { say("${devices.size} cihaz bulundu. $p", lime) } }
+            }
+            val error = result.exceptionOrNull()?.let { it.message ?: it.javaClass.simpleName }
+            report = head + (if (error == null) "Durum: tamam" else "Durum: $step olmadı: $error") +
+                "\nCihaz sayısı: ${devices.size}\n" + result.getOrDefault("")
+            runOnUiThread {
+                go.isEnabled = true
+                copy.visibility = View.VISIBLE
+                if (error == null) say("${devices.size} cihaz bulundu, rapor hazır. Raporu kopyala'ya bas.", lime)
+                else say("${step.replaceFirstChar { it.uppercase() }} olmadı: $error. Üst üste deneme, raporu gönder.", warn)
             }
         }.start()
     }
 
-    /** Sayfasız giriş olduysa sayfa aynı oturumla açılır, ikinci bir giriş yapılmaz. */
-    private fun openPage(cookies: List<String>) {
-        web.visibility = View.VISIBLE
-        say("Modem sayfası açılıyor…")
-        val cm = CookieManager.getInstance()
-        cm.removeAllCookies {
-            cookies.forEach { cm.setCookie("http://$host/", "$it; path=/") }
-            web.loadUrl("http://$host/")
-            ui.postDelayed({ tick() }, 1500)
-        }
-    }
-
-    /** Sayfadaki kayıt isteklerini saniyede bir toplar. */
-    private fun watch() {
-        js("__md.takePosts()") { raw ->
-            val a = runCatching { JSONArray(raw) }.getOrDefault(JSONArray())
-            for (i in 0 until a.length()) a.getJSONObject(i).let {
-                posts.add("POST ${clean(Uri.parse("http://$host" + "/" + it.optString("u").trimStart('/')))}\n  başlık: ${it.optJSONArray("h")?.join(", ")?.replace("\"", "")}\n  gövde: ${it.optString("b")}\n  yanıt: ${it.optString("r")}")
-            }
-            if (a.length() > 0) say("${posts.size} ayar isteği öğrenildi.", lime)
-        }
-        ui.postDelayed({ watch() }, 1000)
-    }
-
-    private val client = object : WebViewClient() {
-        override fun onPageFinished(view: WebView, url: String) { if (Uri.parse(url).host == host) view.evaluateJavascript(core, null) }
-
-        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = request.url.host != host
-
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-            val u = request.url
-            val path = u.path.orEmpty()
-            if (u.host == host && !path.contains(Regex("\\.(css|js|png|gif|jpe?g|ico|svg|woff2?|ttf)$")))
-                requests.add(request.method + " " + clean(u))
-            return null
-        }
-
-        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
-            if (request.isForMainFrame) finish("Modem sayfası açılmadı: ${error.description}", false)
-        }
-    }
-
-    /** Adresten oturum anahtarı gibi değerleri çıkarır. */
-    private fun clean(u: Uri): String {
-        val q = u.queryParameterNames.filter { it != "_" }.joinToString("&") { k ->
-            val v = u.getQueryParameter(k).orEmpty()
-            val hide = Regex("token|pass|key|user|sess", RegexOption.IGNORE_CASE).containsMatchIn(k) || Regex("\\d{9,}|[0-9a-fA-F]{16,}").containsMatchIn(v)
-            "$k=" + if (hide) "***" else v
-        }
-        return u.path.orEmpty() + if (q.isEmpty()) "" else "?$q"
-    }
-
-    private fun js(code: String, then: (String) -> Unit) =
-        web.evaluateJavascript("$core;JSON.stringify($code)") { raw ->
-            // evaluateJavascript sonucu JSON metni olarak bir kez daha sarar.
-            then(runCatching { JSONArray("[$raw]").optString(0) }.getOrDefault(""))
-        }
-
-    private fun tick() {
-        ticks++
-        js("__md.state()") { raw ->
-            val s = runCatching { JSONObject(raw) }.getOrNull()
-            if (s != null) read(s)
-            if (!go.isEnabled) {
-                if (ticks > 40) finish(if (found > 0) "Tamam" else "Giriş yapıldı ama cihaz listesi okunamadı. Raporu bana gönder.", found > 0)
-                else ui.postDelayed({ tick() }, 1000)
-            }
-        }
-    }
-
-    private fun read(s: JSONObject) {
-        s.optString("fw").takeIf { it.isNotEmpty() }?.let { fw = it }
-        val devices = s.getJSONArray("devices")
-        if (s.getBoolean("login")) {
-            loginText = s.optString("text")
-            if (!tried) {
-                tried = true
-                say("Giriş yapılıyor…")
-                js("__md.login(${JSONObject.quote(user.text.toString().trim())},${JSONObject.quote(secret)})") { r ->
-                    loginResult = r.trim('"')
-                    if (loginResult != "basildi") finish("Giriş kutuları bulunamadı ($loginResult). Raporu bana gönder.", false)
-                }
-            } else if (++sinceLogin > 10) {
-                finish("Modem girişi kabul etmedi. Aşağıdaki modem sayfasında yazan hatanın ekran görüntüsünü al. Üst üste deneme.", false)
-            }
-            return
-        }
-        if (devices.length() == 0) {
-            if (s.getBoolean("logged")) say("Giriş yapıldı, cihazlar okunuyor…", lime)
-            return
-        }
-        found = devices.length()
-        if (!probed) {
-            probed = true
-            show(devices)
-            say("$found cihaz okundu, rapor hazırlanıyor…", lime)
-            val urls = dataUrls().take(15)
-            js("__md.probe(${JSONArray(urls)})") {
-                ui.postDelayed({
-                    js("window.__mdProbe") { r ->
-                        fields = runCatching { JSONArray(r) }.getOrDefault(JSONArray())
-                        finish("Girildi, $found cihaz okundu. Şimdi aşağıdaki sayfada ☰ → İnternet → Ebeveyn Kontrolü'nde kuralı ekle, sonra sil. Bitince raporu kopyala.", true)
-                        listOf(address, user, pass, go, list, update).forEach { it.visibility = View.GONE }
-                        (topPane.layoutParams as LinearLayout.LayoutParams).weight = 2f
-                        (web.layoutParams as LinearLayout.LayoutParams).weight = 5f
-                        web.requestLayout()
-                        watch()
-                    }
-                }, 4000)
-            }
-        }
-    }
-
-    private fun show(devices: JSONArray) {
+    private fun show(devices: List<Device>) {
         list.removeAllViews()
-        for (i in 0 until devices.length()) {
-            val d = devices.getJSONObject(i)
+        devices.forEach { d ->
             list.addView(TextView(this).apply {
-                text = d.optString("name").ifEmpty { "Adsız cihaz" } + "\n" + d.optString("ip") + "   " + d.optString("mac")
+                text = d.name.ifEmpty { "Adsız cihaz" } + "\n" + d.ip
                 setTextColor(Color.WHITE); textSize = 15f
                 background = box("#14181A", true)
                 setPadding(dp(16), dp(12), dp(16), dp(12))
@@ -381,50 +213,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun finish(message: String, ok: Boolean) {
-        ui.removeCallbacksAndMessages(null)
-        secret = ""
-        go.isEnabled = true
-        copy.visibility = View.VISIBLE
-        say(message, if (ok) lime else Color.parseColor("#FF9D5C"))
-    }
-
-    private fun dataUrls() = synchronized(requests) { requests.toList() }
-        .filter { it.startsWith("GET ") && "***" !in it && Regex("_lua\\.lua|Data&").containsMatchIn(it) && !Regex("log(in|out)|token", RegexOption.IGNORE_CASE).containsMatchIn(it) }
-        .map { it.removePrefix("GET ") }
-
+    /** Rapor cihaz adı, MAC, şifre ya da oturum anahtarı içermez. */
     private fun copyReport() {
-        if (found == 0) return putReport()
-        copy.isEnabled = false
-        js("__md.probe(${JSONArray(dataUrls().takeLast(25))})") {
-            ui.postDelayed({
-                js("window.__mdProbe") { r ->
-                    runCatching { JSONArray(r) }.onSuccess { fields = it }
-                    copy.isEnabled = true
-                    putReport()
-                }
-            }, 3000)
-        }
-    }
-
-    /** Cihaz adı, MAC, şifre ya da oturum anahtarı içermez. */
-    private fun putReport() {
-        val r = buildString {
-            appendLine("Modem ${BuildConfig.VERSION_NAME}, Android ${Build.VERSION.RELEASE}")
-            appendLine("Yazılım: $fw")
-            appendLine("Sayfasız giriş: $direct")
-            appendLine("Sayfadan giriş: $loginResult, cihaz sayısı: $found")
-            if (found == 0) appendLine("Durum: ${status.text}\nGiriş sayfası: $loginText")
-            appendLine("Ayar istekleri: ${posts.size}")
-            posts.forEach { appendLine(it) }
-            appendLine("İstekler:")
-            synchronized(requests) { requests.toList() }.take(80).forEach { appendLine(it) }
-            appendLine("Alanlar:")
-            for (i in 0 until fields.length()) fields.getJSONObject(i).let {
-                appendLine("${it.optInt("s")} ${it.optString("u")}: ${it.optJSONArray("n")?.join(", ")?.replace("\"", "")}")
-            }
-        }
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Modem raporu", r))
+        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Modem raporu", report))
         Toast.makeText(this, "Rapor kopyalandı", Toast.LENGTH_SHORT).show()
     }
 }

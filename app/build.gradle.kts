@@ -12,7 +12,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = build.coerceAtLeast(1)
-        versionName = "0.2.$build"
+        versionName = "0.3.$build"
         buildConfigField("String", "UPDATE_REPO", "\"yusufcache-ops/modem\"")
     }
     // Güncellemenin üzerine kurulabilmesi için her sürüm aynı anahtarla imzalanmalı (anahtar GitHub secret'ında).
